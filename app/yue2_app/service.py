@@ -195,7 +195,11 @@ def terminate_process_tree(pid: int) -> None:
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     else:
         try:
-            os.kill(pid, signal.SIGTERM)
+            # Scheduler children own their sessions, including cover and training subprocesses.
+            if os.getpgid(pid) == pid:
+                os.killpg(pid, signal.SIGTERM)
+            else:
+                os.kill(pid, signal.SIGTERM)
         except ProcessLookupError:
             pass
 
@@ -1333,7 +1337,8 @@ class JobStore:
                 else:
                     python, module = CORE_PYTHON, "app.yue2_app.core_worker"
                 if not python.is_file():
-                    raise RuntimeError(f"运行时未安装：{python}。请先运行 install_runtime.bat")
+                    hint = "请先运行 install_runtime.bat" if os.name == "nt" else "请检查 runtime/bin/python 虚拟环境"
+                    raise RuntimeError(f"运行时未安装：{python}。{hint}")
                 command = [str(python), "-X", "utf8", "-m", module, "--root", str(ROOT), "--job-dir", str(directory)]
                 environment = os.environ.copy()
                 environment.update({
@@ -1356,7 +1361,7 @@ class JobStore:
                            log=str(log_path), command=command)
                 process = subprocess.Popen(command, cwd=ROOT, env=environment, stdout=log, stderr=subprocess.STDOUT,
                                            stdin=subprocess.PIPE if kind in ASSISTANT_KINDS else subprocess.DEVNULL,
-                                           creationflags=flags)
+                                           creationflags=flags, start_new_session=os.name == "posix")
                 with self.lock:
                     self.current_id, self.current_process = job_id, process
                 self._mark(job_id, worker_pid=process.pid)

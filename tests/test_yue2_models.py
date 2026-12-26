@@ -32,10 +32,11 @@ class BackboneTests(unittest.TestCase):
                 for file in ("config.json", "model.safetensors", "qwen.tiktoken",
                              "modeling_vae.py", "yue2_generation_config.json"):
                     (d / file).write_bytes(b"v2")
-            for file in ("runtime/python.exe", "vendor/yue2/__init__.py", "vendor/yue2/pipeline.py"):
+            for file in (config.runtime_python(root), "vendor/yue2/__init__.py", "vendor/yue2/pipeline.py"):
                 dest = root / file
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_bytes(b"mock")
+                dest.chmod(0o755)
             digest = hashlib.sha256(b"v2").hexdigest()
             identity = {"size": 2, "sha256": digest}
             with (patch.dict(ym.CONFIG, {ym.VAE: digest, ym.FTW: digest}),
