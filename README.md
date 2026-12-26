@@ -39,13 +39,20 @@ Get-FileHash .\Yue2-T8-Onekey-v1.5.4-Windows-NVIDIA.rar -Algorithm SHA256
 
 ## 中文说明
 
-### 源码版 · 提取伴奏与人声
+### 1.7.2 · 分轨与生成耗时
+
+更新时请同步更新 ComfyUI 节点和 YuE2 服务，并重启两者。保留原有模型、运行环境与个人数据。下列结果卡功能位于本仓库配套的本地工作台。
+
+- 生成结果下方展开 **本次生成耗时**，可查看实际加载方式及规划、AR、NAR、VAE 的耗时。“未触发截断”只表示未达到长度上限，仍需试听确认歌词完整性。
+- 从助手草稿进入旋律重制时，纯器乐设置会正确传给模型。重新填写歌词即可切回演唱。
+
+#### 提取伴奏与人声
 
 在本仓库的歌曲生成或乐谱生成结果中，对需要的版本点 **提取伴奏与人声**。确认后单独运行 Demucs，试听或下载伴奏和人声 WAV。原曲保留在历史中，无需参考声音或换声模型。分轨需要模型库内的 Demucs、`VOICE_MODEL_MANIFEST.json` 与 FFmpeg，无可用 GPU 时分轨可用 CPU 运行。相同音频、模型及处理方式可复用缓存。
 
 “纯器乐”控制生成提示。分轨是可选的后处理，可能残留人声，也可能损失乐器或混响。建议先对照原曲试听。
 
-### 源码版 · Linux 启动（实验性）
+#### Linux 启动（实验性）
 
 在节点根目录准备独立的 Python 3.12 环境 `runtime/bin/python`（可用 `python3.12 -m venv runtime` 创建），并在该环境安装与主机匹配的 Linux 依赖。Windows 锁文件含平台专用 wheel，不能直接用于 Linux。FFmpeg 可放在系统 PATH 中。节点、服务与翻唱子任务共用此解释器，支持 venv 的符号链接。
 
@@ -470,6 +477,14 @@ GitHub 的 `*-code.zip` 是自动更新用代码包，不含模型和 Python；�
 | YuE2 卸载/取消 | 查询或取消当前隔离 worker |
 
 ## English
+
+### 1.7.2 · Stem export and generation timing
+
+Update the ComfyUI node and its YuE2 service together, then restart both. Keep existing models, runtime and user data.
+
+- In the accompanying WebUI, choose **提取伴奏与人声** on a completed take to preview and download separate accompaniment and vocal WAV files. The original mix stays in history. Separation requires Demucs, `VOICE_MODEL_MANIFEST.json` and FFmpeg. It can run on CPU when no GPU is available. Vocal bleed and lost ambience are possible.
+- Melody remakes now preserve the instrumental setting from assistant drafts. Expand **本次生成耗时** to see the loading mode and time spent on planning, AR, NAR and VAE. A take can omit lyrics even without reaching a length limit.
+- **Experimental Linux startup** uses the dedicated `runtime/bin/python` environment and supports FFmpeg on PATH. Install Linux-compatible dependencies for Python 3.12. The Windows lock file includes platform-specific wheels. Linux GPU generation and training still need hardware validation.
 
 ### 1.7.1 · Audio compatibility in ComfyUI
 
