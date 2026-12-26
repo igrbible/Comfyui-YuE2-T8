@@ -1,6 +1,6 @@
 # ComfyUI YuE2 T8
 
-[中文](#中文说明) · [English](#english) · [模型仓库 / Model weights](https://huggingface.co/t8star/YuE2-Comfy) · [ComfyUI Registry](https://registry.comfy.org/nodes/yue2-t8)
+[中文](#中文说明) · [English](#english) · [4.6B v2 · BF16](https://huggingface.co/t8star/YuE2-RS-FTW-4.6B_v2-Comfy) · [3B / VAE](https://huggingface.co/t8star/YuE2-Comfy) · [ComfyUI Registry](https://registry.comfy.org/nodes/yue2-t8)
 
 本项目已收录于社区维护的双语项目清单 [awesome-YuE](https://github.com/RevolutionLA/awesome-YuE)，感谢其维护者整理 YuE / YuE2 生态资源。
 
@@ -42,7 +42,7 @@ Get-FileHash .\Yue2-T8-Onekey-v1.5.4-Windows-NVIDIA.rar -Algorithm SHA256
 ### 1.7.0 · 选择 3B 或 4.6B v2
 
 1. 原工作流继续用 **YuE2-3B**。体验新底模可打开 [07 · 4.6B v2 歌曲生成](workflows/07_4.6B_v2歌曲生成.json)，也可在 **YuE2 模型服务** 的最后一项 `yue2_model` 选择 `YuE2-RS-FTW-4.6B_v2`。同一条生成链使用同一个模型服务输出。
-2. 代码更新包不含权重。将 [goldhub 的 BF16 目录版](https://huggingface.co/goldhub/YuE2-RS-FTW-4.6B_v2/tree/989cd2a56cdf68c3c4eb0da0831c5e0cdafa1f59) 放到当前模型库，目录名保持原样，与 `YuE2-Vae` 并列。不要覆盖 3B。请使用仓库根目录的权重，`comfyui/` 目录中的单文件、INT8 和 GGUF 不适用于这个加载器。
+2. 代码更新包不含权重。下载 [4.6B v2 BF16 目录版](https://huggingface.co/t8star/YuE2-RS-FTW-4.6B_v2-Comfy/tree/main)，将完整内容放在模型库的 `YuE2-RS-FTW-4.6B_v2` 文件夹中，与 [`YuE2-Vae`](https://huggingface.co/t8star/YuE2-Comfy/tree/main/YuE2-Vae) 并列。**仓库名带有 `-Comfy`，本地文件夹名不带这个后缀。** 保留原有 3B 模型。单文件 ComfyUI、INT8 和 GGUF 版本需要其他加载器。
 3. 生成只需所选底模与原版 VAE。转谱、换声和风格训练另需对应资源。保留已有的 `MODEL_MANIFEST.json`。更新后重启 YuE2 服务和 ComfyUI。多套服务共用电脑时，请用 `YUE2_SERVICE` 指定对应版本的节点服务地址。
 
 ```text
@@ -371,7 +371,7 @@ git clone https://github.com/T8mars/Comfyui-YuE2-T8.git
 
 ### 模型放置路径
 
-模型统一发布在 [t8star/YuE2-Comfy](https://huggingface.co/t8star/YuE2-Comfy)。安装脚本固定使用已验证的提交 [`94f6d64c`](https://huggingface.co/t8star/YuE2-Comfy/commit/94f6d64c1b53a1700e8f76c0c4faff8500be7780)，其中补齐了 YuE2 风格训练所需的 `regularizer-safe-v1` 缓存和可移植的 MuLaCover 清单。默认放到当前节点目录的 `models` 下；也可以在 WebUI 顶部展开“模型位置与安装说明”填写其他硬盘的绝对路径，或者双击 `configure_models.bat` 后再安装。当前路径保存在 `settings.json`。
+[YuE2 4.6B v2](https://huggingface.co/t8star/YuE2-RS-FTW-4.6B_v2-Comfy) 单独下载。3B、VAE 及配套模型见 [t8star/YuE2-Comfy](https://huggingface.co/t8star/YuE2-Comfy)。安装脚本固定使用已验证的提交 [`94f6d64c`](https://huggingface.co/t8star/YuE2-Comfy/commit/94f6d64c1b53a1700e8f76c0c4faff8500be7780)，其中补齐了 YuE2 风格训练所需的 `regularizer-safe-v1` 缓存和可移植的 MuLaCover 清单。默认放到当前节点目录的 `models` 下；也可以在 WebUI 顶部展开“模型位置与安装说明”填写其他硬盘的绝对路径，或者双击 `configure_models.bat` 后再安装。当前路径保存在 `settings.json`。
 
 ```text
 ComfyUI/custom_nodes/yue2-t8/models/YuE2-3B/model.safetensors
@@ -456,14 +456,14 @@ GitHub 的 `*-code.zip` 是自动更新用代码包，不含模型和 Python；�
 
 Existing workflows default to **YuE2-3B**. Open [07 · 4.6B v2 song](workflows/07_4.6B_v2_song.json) or set `yue2_model` on `YuE2ModelLoader`. Connect the same handle throughout a generation chain.
 
-Download the [pinned goldhub directory checkpoint](https://huggingface.co/goldhub/YuE2-RS-FTW-4.6B_v2/tree/989cd2a56cdf68c3c4eb0da0831c5e0cdafa1f59). Place `YuE2-RS-FTW-4.6B_v2/` beside `YuE2-Vae/` in the configured model root. Use the root BF16 `model.safetensors`, configuration files, `qwen.tiktoken` and `weights_manifest.json`. Keep the original bundle manifest. The code update excludes model weights. Single-file ComfyUI, INT8 and GGUF variants require other loaders.
+Download the [4.6B v2 BF16 directory](https://huggingface.co/t8star/YuE2-RS-FTW-4.6B_v2-Comfy/tree/main). Save the contents to `YuE2-RS-FTW-4.6B_v2/` beside [`YuE2-Vae/`](https://huggingface.co/t8star/YuE2-Comfy/tree/main/YuE2-Vae) in the model library. Omit the `-Comfy` suffix from the local folder name. Use the root BF16 `model.safetensors`, configuration files, `qwen.tiktoken` and `weights_manifest.json`. Keep the original bundle manifest. The code update excludes model weights. Single-file ComfyUI, INT8 and GGUF variants require other loaders.
 
 Use `auto` for available GPU memory. The CPU offload fallback is slower. Choose the training backbone before taking a dataset snapshot. Use a matching style LoRA with `cot=off`. The 38-layer release uses its native acoustic layers. To compare models, reuse the ABC text in a new job. Plans, intermediate files and training checkpoints are model-specific.
 
 
 YuE2 Music T8 integrates YuE2-3B and 4.6B v2 full-song generation with ComfyUI and includes a standalone local WebUI. Its local scheduler runs models in isolated Python workers, so installing the node does not replace ComfyUI's Torch packages. Version 1.1.4 adds a configurable model directory and code-only GitHub Release update metadata.
 
-Install it with `comfy node install yue2-t8`, then run `install_runtime.bat` once from the node directory and restart ComfyUI. Models are downloaded from [t8star/YuE2-Comfy](https://huggingface.co/t8star/YuE2-Comfy) into `<node-directory>/models`; use the WebUI model settings or `configure_models.bat` to place them on another drive. Keep all twelve model subdirectories, including RVC, YuE2-training and the four MuLaCover components, with their configuration files. Windows and an NVIDIA GPU are required, with 24GB VRAM and at least 60GB free disk space recommended for installation and migration, plus storage for training data and outputs.
+Install it with `comfy node install yue2-t8`, then run `install_runtime.bat` once from the node directory and restart ComfyUI. The installer downloads the default models from [t8star/YuE2-Comfy](https://huggingface.co/t8star/YuE2-Comfy) into `<node-directory>/models`; use the WebUI model settings or `configure_models.bat` to place them on another drive. Keep all twelve model subdirectories, including RVC, YuE2-training and the four MuLaCover components, with their configuration files. Windows and an NVIDIA GPU are required, with 24GB VRAM and at least 60GB free disk space recommended for installation and migration, plus storage for training data and outputs.
 
 The node pack supports Chinese and English lyrics, editable ABC plans, multi-candidate generation, SheetSage2 transcription, melody remake, MuLaCover audio/MIDI remixing, Seed-VC and RVC voice conversion, YuE2 style LoRA and RVC training, staged inference, per-task cancellation, history, and artifact export. Training datasets and rights review are prepared in the local studio; native ComfyUI nodes run the checked project and can connect the resulting model directly to generation or voice conversion. MuLaCover results include playable audio and extracted melody, chord and drum MIDI, and can be sent directly to voice conversion. A separate native, in-process node package is available at [Comfyui-Mulacover-T8](https://github.com/T8mars/Comfyui-Mulacover-T8).
 
@@ -484,7 +484,8 @@ The [CSD Korean Female v1 examples](https://huggingface.co/t8star/YuE2-Comfy/tre
 - ComfyUI 整合包 / Portable package: https://pan.quark.cn/s/264edb7e36bd
 - Full portable bundle on Hugging Face: https://huggingface.co/t8star/YuE2-Comfy/resolve/main/bundles/Yue2-T8-Onekey-v1.5.4-Windows-NVIDIA.rar?download=true
 - Hugging Face: https://huggingface.co/t8star
-- Model repository: https://huggingface.co/t8star/YuE2-Comfy
+- [YuE2 4.6B v2 · BF16](https://huggingface.co/t8star/YuE2-RS-FTW-4.6B_v2-Comfy)
+- [YuE2 3B, VAE and companion models](https://huggingface.co/t8star/YuE2-Comfy)
 - Release validation: [VALIDATION.md](VALIDATION.md)
 
 ## License
