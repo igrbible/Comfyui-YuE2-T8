@@ -145,7 +145,7 @@ function renderPanelResults(jobs) {
   for (const panel of ['create', 'plan', 'remix', 'cover', 'midi']) {
     const target = $(panel==='midi'?'#midi-gen-result':`#${panel}-result`);
     if (!target) continue;
-    const job = jobs.find(item => ['generate', 'reference_cover', 'voice_convert', 'render_plan', 'decode', 'mulacover_remix'].includes(item.kind) && resultPanel(item) === panel && scopedProject(item) === projectId);
+    const job = jobs.find(item => ['generate', 'reference_cover', 'voice_convert', 'render_plan', 'decode', 'mulacover_remix', 'separate_stems'].includes(item.kind) && resultPanel(item) === panel && scopedProject(item) === projectId);
     if (!job) {
       if (target.dataset.projectScope !== scope) {
         target.replaceChildren();
@@ -285,7 +285,7 @@ function kindLabel(kind) {
     rvc_storage_move: '迁移音色数据目录',
     generate: '歌曲生成', plan: '乐谱创作', render_plan: '从乐谱生成歌曲',
     transcribe: '音频转谱', semantic: '生成音乐结构', synthesize: '合成人声与伴奏',
-    decode: '输出音频', doctor: '环境自检', voice_convert: '参考音色转换', reference_cover: '参考音色翻唱',
+    separate_stems: '伴奏与人声分离', decode: '输出音频', doctor: '环境自检', voice_convert: '参考音色转换', reference_cover: '参考音色翻唱',
     midi_extract: '音乐提取 MIDI', mulacover_remix: 'MuLaCover 重新编曲'
     ,yue2_training_assets: '安装 YuE2 训练资源', yue2_prepare: '准备 YuE2 训练素材',
     yue2_train: '训练 YuE2 歌曲风格', yue2_preview: '试听 YuE2 风格模型'
@@ -634,7 +634,7 @@ async function submit(kind, request, resultTarget, button = null, projectScope =
       }
     }
     const activeProject = projectScope;
-    if (activeProject && ['generate','plan','render_plan','reference_cover','voice_convert','transcribe','mulacover_remix'].includes(kind)) {
+    if (activeProject && ['generate','plan','render_plan','reference_cover','voice_convert','transcribe','mulacover_remix','separate_stems'].includes(kind)) {
       if (kind === 'reference_cover') request.generate.project_id = activeProject;
       else request.project_id = activeProject;
     }
@@ -687,6 +687,7 @@ function relativeAudio(job, path) {
 
 function voiceDescription(result) {
   if (!result.backend) return '';
+  if (result.backend === 'demucs') return 'Demucs 分轨 · 原曲保留在任务历史中';
   if (result.backend === 'compare') return 'Seed-VC / RVC 同曲对比';
   const shift = result.settings?.semi_tone_shift;
   const pitch = Number.isInteger(shift) ? ` · ${shift === 0 ? '原调' : (shift > 0 ? '+' : '') + shift + ' 半音'}` : '';
@@ -695,16 +696,51 @@ function voiceDescription(result) {
 
 function stemPlayers(job, result) {
   const players = [['separated_vocal','分离后人声'],['converted_vocal','转换后人声'],['accompaniment','伴奏']].map(([key,label]) => {
+    if (job.kind === 'separate_stems' && key === 'accompaniment') return '';
     const relative = relativeAudio(job, result[key]);
     if (!relative) return '';
     const url = audioUrl(job.id, relative);
     return `<div class="stem-player"><b>${label}</b><audio controls preload="none" aria-label="${label}试听" src="${url}"></audio><a class="ghost compact" href="${url}" download>下载${label}</a></div>`;
   }).join('');
+  if (job.kind === 'separate_stems') return players;
   return players ? `<details class="stem-previews"><summary>单独试听人声与伴奏</summary>${players}</details>` : '';
 }
 
+function separationButton(job, relative) {
+  if (!relative || job.status !== 'complete' || !['generate','render_plan','decode','mulacover_remix'].includes(job.kind)) return '';
+  return `<button class="ghost" type="button" data-separate-job="${escapeHtml(job.id)}" data-audio-path="${escapeHtml(relative)}">提取伴奏与人声</button>`;
+}
+
+document.addEventListener('click', async event => {
+  const button = event.target.closest('[data-separate-job]');
+  if (!button || button.disabled) return;
+  const panel = button.closest('.panel')?.id;
+  const target = panel === 'midi' ? $('#midi-gen-result') : panel && $(`#${panel}-result`);
+  if (!target || !confirm('将用 Demucs 单独导出伴奏和人声，保留原曲。分离可能残留人声，或损失乐器与混响。继续吗？')) return;
+  const source_path = {$job_file: {job_id: button.dataset.separateJob, relative: button.dataset.audioPath}};
+  try {
+    await submit('separate_stems', {source_path}, target, button);
+  } catch (error) {
+    if (!error.jobId) alert(error.message);
+    else renderScopedFailure(target, error);
+  }
+});
+
+function stageTimings(candidate) {
+  const data = candidate?.stages;
+  if (!data) return '';
+  const mode = {gpu:'整模载入 GPU',staged:'分阶段载入 GPU','cpu-offload':'CPU 分批加载'}[data.model_loading];
+  const rows = [['plan','规划与准备'],['ar','音乐结构 AR'],['nar','声学合成 NAR'],['vae','解码 VAE']]
+    .filter(([key]) => Number.isFinite(data[key]))
+    .map(([key,label]) => `${label} ${data[key].toFixed(1)} 秒`);
+  if (!rows.length) return '';
+  const cuts = [candidate.truncated?.abc && 'ABC 乐谱', candidate.truncated?.semantic && '音乐结构'].filter(Boolean);
+  const note = cuts.length ? `${cuts.join('、')} 已触发长度截断。` : '未触发长度截断也可能漏唱歌词。';
+  return `<details class="meta"><summary>本次生成耗时${mode ? ' · ' + escapeHtml(mode) : ''}</summary><p>${rows.join(' · ')}</p><p>含本次检查点读写。 ${note}</p></details>`;
+}
+
 function renderJob(job, target) {
-  const result = job.result || {}; const candidates = result.candidates || (result.audio ? [{seed: result.seed, audio: result.audio, audio_seconds: result.audio_seconds || result.audio_info?.duration_seconds, truncated: result.truncated}] : []);
+  const result = job.result || {}; const candidates = result.candidates || (result.audio ? [{seed: result.seed, audio: result.audio, audio_seconds: result.audio_seconds || result.audio_info?.duration_seconds, truncated: result.truncated, stages: result.stages}] : []);
   if(job.kind==='transcribe'){
     const files=[['abc','音频对齐 ABC'],['midi','原时间 MIDI'],['notation_abc','节拍整理 ABC']].map(([key,label])=>{const rel=relativeAudio(job,result[key==='abc'?'abc_path':key]);return rel?`<a class="ghost" href="${audioUrl(job.id,rel)}" download>${label}</a>`:'';}).join('');
     target.innerHTML=`<article class="result-card"><b>扒谱完成 · 请对照原曲校对</b><p class="meta">${escapeHtml(result.timing?.mode==='audio-clock'?'已修正弱起补齐造成的位移，并按音频时间生成 ABC。原始 MIDI 保留识别时序。':'当前为节拍整理版；尚未完成音频时间对齐。')}</p>${(result.warnings||[]).map(w=>`<p class="meta">${escapeHtml(w)}</p>`).join('')}<div class="toolbar">${files}<button class="ghost" type="button" onclick="midiOpenTranscription('${job.id}')">在 MIDI 编辑器校对</button><button class="ghost" type="button" onclick="exportJob('${job.id}')">导出全部文件</button></div></article>`;return;
@@ -712,19 +748,22 @@ function renderJob(job, target) {
   if (!candidates.length) { target.innerHTML = `<div class="result-card"><b>任务完成</b><pre class="meta">${escapeHtml(JSON.stringify(result, null, 2))}</pre></div>`; return; }
   const partial = result.partial ? `<div class="result-card">已保留 ${result.completed_candidates}/${result.requested_candidates} 个${result.comparison ? '转换结果' : '版本'}。${result.failures?.length ? `未完成原因：${escapeHtml(publicErrorSummary(result.failures[0].error))}` : '其余结果正在制作中。'}</div>` : '';
   target.innerHTML = partial + candidates.map((candidate, index) => {
-    const rel = relativeAudio(job, candidate.audio); const truncated = candidate.truncated && Object.values(candidate.truncated).some(Boolean);
+    const rel = relativeAudio(job, candidate.audio); const flags = candidate.truncated ?? result.generated_result?.truncated;
+    const truncated = flags && (flags === true || Object.values(flags).some(Boolean));
     const url = rel ? audioUrl(job.id, rel) : '';
-    const playerLabel = `${kindLabel(job.kind)}${candidates.length > 1 ? `版本 ${index + 1}` : '结果'}试听`;
+    const playerLabel = job.kind === 'separate_stems' ? '伴奏试听' : `${kindLabel(job.kind)}${candidates.length > 1 ? `版本 ${index + 1}` : '结果'}试听`;
     const player = url ? `<audio controls preload="metadata" aria-label="${escapeHtml(playerLabel)}" src="${url}"></audio>` : '';
     const duration = Number(candidate.audio_seconds || candidate.audio_info?.duration_seconds);
     const midiVersion=result.midi_document_version?`MIDI v${Number(result.midi_document_version)}（生成时固定版本）`:'';
     const actualSeed = candidate.seed ?? result.generated_result?.candidates?.[0]?.seed;
     const details = [voiceDescription({...result,...candidate}), midiVersion, candidates.length > 1 ? `版本 ${index + 1}` : '', Number.isFinite(duration) && duration > 0 ? `${duration.toFixed(1)} 秒` : '', actualSeed != null ? `Seed ${escapeHtml(actualSeed)}` : '', `任务 ${escapeHtml(shortId(job.id))}`].filter(Boolean).join(' · ');
-    const download = url ? `<a class="ghost audio-download" href="${url}" download="YuE2-${job.id}-${index + 1}.flac">下载音频</a>` : '';
+    const download = job.kind === 'separate_stems' && url
+      ? `<a class="ghost audio-download" href="${url}" download="YuE2-${job.id}-accompaniment.wav">下载伴奏</a>`
+      : url ? `<a class="ghost audio-download" href="${url}" download="YuE2-${job.id}-${index + 1}.flac">下载音频</a>` : '';
     const remixFiles = job.kind === 'mulacover_remix' ? [['melody_midi','旋律 MIDI'],['chord_midi','和弦 MIDI'],['drum_midi','鼓组 MIDI']].map(([key,label]) => { const file = relativeAudio(job,result[key]); return file ? `<a class="ghost compact" href="${audioUrl(job.id,file)}" download>${label}</a>` : ''; }).join('') : '';
     const remixVoice = job.kind === 'mulacover_remix' && rel ? `<button class="primary" type="button" onclick="sendJobAudioToCover('${job.id}','${rel}')">发送到音色转换</button>` : '';
     const midiEdit=job.kind==='mulacover_remix'&&result.melody_midi?`<button class="ghost" type="button" onclick="midiOpenJobCondition('${job.id}')">编辑本次 MIDI 条件</button>`:rel?`<button class="ghost" type="button" onclick="midiOpenJobAudio('${job.id}','${rel}')">提取并编辑 MIDI</button>`:'';
-    return `<article class="result-card"><header><div><b>${escapeHtml(kindLabel(job.kind) + (job.yue2_model ? " · " + job.yue2_model : ""))}已完成 · 可试听</b><div class="meta">${details}</div></div><span class="badge">${truncated ? '已截断' : '完整'}</span></header>${player}<div class="toolbar">${download}${remixFiles}${remixVoice}${midiEdit}${TERMINAL.has(job.status) ? `<button class="ghost" onclick="exportJob('${job.id}')">导出全部文件</button>` : ''}</div>${stemPlayers(job,{...result,...candidate})}</article>`;
+    return `<article class="result-card"><header><div><b>${escapeHtml(kindLabel(job.kind) + (job.yue2_model ? " · " + job.yue2_model : ""))}已完成 · 可试听</b><div class="meta">${details}</div></div><span class="badge">${truncated ? '已截断' : flags ? '未触发截断' : '已完成'}</span></header>${player}${stageTimings(candidate.stages ? candidate : result.generated_result?.candidates?.[0])}<div class="toolbar">${download}${separationButton(job,rel)}${remixFiles}${remixVoice}${midiEdit}${TERMINAL.has(job.status) ? `<button class="ghost" onclick="exportJob('${job.id}')">导出全部文件</button>` : ''}</div>${stemPlayers(job,{...result,...candidate})}</article>`;
   }).join('');
 }
 
@@ -1159,7 +1198,7 @@ async function loadHistory() {
       const canClean=['complete','failed','cancelled'].includes(job.status);
       const select=`<input type="checkbox" class="cleanup-select" data-select-job="${job.id}" aria-label="选择清理：${escapeHtml(jobName)}" ${selectedHistoryJobs.has(job.id)?'checked':''} ${canClean?'':'disabled'} title="${canClean?'可选择清理；执行前检查引用':'正在运行、排队或暂停的任务会保留'}">`;
       const clean=canClean?`<button class="ghost compact" type="button" data-clean-job="${job.id}" aria-label="清理：${escapeHtml(jobName)}">清理任务</button>`:'';
-      return `<article class="history-card"><header>${select}<div><b>${escapeHtml(kindLabel(job.kind) + (job.yue2_model ? " · " + job.yue2_model : ""))}</b><div class="meta">${escapeHtml(job.id)} · ${new Date(job.created_at * 1000).toLocaleString()} · ${escapeHtml(sourceLabel(job.source))}</div></div></header><b class="status-${job.status}">${escapeHtml(job.status === 'running' ? stageLabel(job.stage) : stageLabel(job.status))}</b>${errorBlock}${partialMidi}${!result.comparison && audio ? `<audio controls preload="none" aria-label="${escapeHtml(kindLabel(job.kind) + (job.yue2_model ? " · " + job.yue2_model : ""))}历史结果试听" src="${audioUrl(job.id, audio)}"></audio>` : ''}<p class="meta">${voiceDescription(result)}</p>${comparison || stemPlayers(job,result)}<div class="toolbar">${midiResult}${exportButton}${retryButton}${logButtons}${clean}</div><pre class="job-log hidden"></pre></article>`;
+      return `<article class="history-card"><header>${select}<div><b>${escapeHtml(kindLabel(job.kind) + (job.yue2_model ? " · " + job.yue2_model : ""))}</b><div class="meta">${escapeHtml(job.id)} · ${new Date(job.created_at * 1000).toLocaleString()} · ${escapeHtml(sourceLabel(job.source))}</div></div></header><b class="status-${job.status}">${escapeHtml(job.status === 'running' ? stageLabel(job.stage) : stageLabel(job.status))}</b>${errorBlock}${partialMidi}${!result.comparison && audio ? `<audio controls preload="none" aria-label="${escapeHtml(kindLabel(job.kind) + (job.yue2_model ? " · " + job.yue2_model : ""))}历史结果试听" src="${audioUrl(job.id, audio)}"></audio>` : ''}<p class="meta">${voiceDescription(result)}</p>${comparison || stemPlayers(job,result)}${stageTimings(result.candidates?.[0] || result.generated_result?.candidates?.[0] || result)}<div class="toolbar">${midiResult}${exportButton}${retryButton}${logButtons}${clean}</div><pre class="job-log hidden"></pre></article>`;
     }).join('') || `<div class="empty-state"><i class="bi bi-clock-history"></i><b>还没有符合条件的任务</b><p>${historyHasFilters?'清除筛选可查看全部任务记录。':'完成的任务会显示在这里。'}</p>${historyHasFilters?'<button id="clear-history-filters" class="ghost compact" type="button">清除筛选</button>':''}</div>`;
     const clearHistory=$('#clear-history-filters');if(clearHistory)clearHistory.onclick=()=>{$('#history-status').value='';$('#history-kind').value='';$('#history-project').value='';$('#history-query').value='';historyOffset=0;loadHistory();};
     $$('[data-select-job]').forEach(input=>input.onchange=()=>{if(input.checked&&selectedHistoryJobs.size>=500){input.checked=false;$('#history-cleanup-status').textContent='每次最多选择 500 项任务。';return;}input.checked?selectedHistoryJobs.add(input.dataset.selectJob):selectedHistoryJobs.delete(input.dataset.selectJob);updateHistorySelection();});

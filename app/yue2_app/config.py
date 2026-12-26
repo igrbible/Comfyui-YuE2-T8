@@ -193,6 +193,9 @@ def runtime_ready(root: Path | None = None) -> dict[str, object]:
         "pretrained_v2/f0G48k.pth", "pretrained_v2/f0D48k.pth")))
     result["capabilities"]["vocal_separation"] = bool(result["core_python"] and result["ffmpeg"] and all(
         _nonempty(voice_paths['demucs'] / file) for file in ('955717e8.safetensors', '955717e8.json', 'htdemucs.yaml')))
+    result["capabilities"]["stem_export"] = bool(
+        not configured["error"] and result["capabilities"]["vocal_separation"]
+        and _nonempty(models_root / "VOICE_MODEL_MANIFEST.json"))
     from .training_resources import manifest as training_manifest
     training_spec = training_manifest()
     training_directory = models_root / "YuE2-training"

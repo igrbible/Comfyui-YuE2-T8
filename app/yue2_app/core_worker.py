@@ -268,6 +268,7 @@ def generate_one(pipe, ctx: JobContext, request: dict, destination: Path, seed: 
     if not (checkpoint / "plan" / "plan_manifest.json").is_file():
         atomic_stage(checkpoint / "plan", lambda temporary: plan.save(temporary))
     ctx.check_cancelled()
+    semantic_start = time.perf_counter()
     ctx.update("semantic", seed=seed, tokens=0, abc_truncated=bool(plan.truncated),
                checkpoint=str(checkpoint), resumable=True)
     if (resume / "semantic" / "semantic_manifest.json").is_file():
@@ -320,6 +321,10 @@ def generate_one(pipe, ctx: JobContext, request: dict, destination: Path, seed: 
     ctx.check_cancelled()
     timing = {
         "abc": plan.timing,
+        # Use wall time for this attempt, including checkpoint I/O, even on resume.
+        "stages": {"model_loading": config.get("model_loading"),
+                   "plan": semantic_start - started, "ar": nar_start - semantic_start,
+                   "nar": nar_seconds, "vae": time.perf_counter() - vae_start},
         "semantic": semantic.timing,
         "nar_seconds": nar_seconds,
         "vae_seconds": time.perf_counter() - vae_start,
@@ -395,6 +400,7 @@ def run_generate(root: Path, ctx: JobContext, request: dict) -> dict:
                     "truncated": result.truncated,
                     "identity": receipt["identity"],
                     "audio_seconds": receipt["audio_seconds"],
+                    "stages": receipt.get("timing", {}).get("stages"),
                 })
                 ctx.update("candidate", candidate=index + 1, candidates=count, seed=int(seed),
                            result=generation_result(completed, count, failures))
@@ -612,7 +618,8 @@ def run_render_plan(root: Path, ctx: JobContext, request: dict) -> dict:
         generated = {**request, **plan.request.to_dict()}
         receipt, result = generate_one(pipe, ctx, generated, destination, plan.request.seed, initial_plan=plan)
         return {"audio": str(destination / "audio.flac"), "artifact_dir": str(destination),
-                "truncated": result.truncated, "abc": result.abc, "audio_seconds": receipt["audio_seconds"]}
+                "truncated": result.truncated, "abc": result.abc, "audio_seconds": receipt["audio_seconds"],
+                "stages": receipt.get("timing", {}).get("stages")}
 
     finally:
         pipe.close()

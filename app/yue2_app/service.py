@@ -48,6 +48,7 @@ TERMINAL = {"complete", "failed", "cancelled", "paused"}
 CORE_KINDS = {"generate", "plan", "render_plan", "semantic", "synthesize", "decode", "doctor"}
 TRANSCRIBE_KINDS = {"transcribe"}
 VOICE_KINDS = {"voice_convert"}
+STEM_KINDS = {"separate_stems"}
 RVC_KINDS = {"rvc_import", "rvc_separate", "rvc_train", "rvc_model_import", "rvc_model_export", "rvc_storage_move"}
 TRAINING_KINDS = {"yue2_training_assets", "yue2_prepare", "yue2_train", "yue2_preview", "workbench_migrate"}
 MULACOVER_KINDS = {"mulacover_remix"}
@@ -271,6 +272,8 @@ class JobStore:
             return f"转谱 {name}" if name else "从音频提取旋律与乐谱"
         if kind == 'midi_extract':
             return f'提取 MIDI · {request.get("title") or Path(str(request.get("source_path", ""))).name}'[:200]
+        if kind in STEM_KINDS:
+            return "分离伴奏与人声 · " + Path(str(request.get("source_path", ""))).name
         if kind in {"voice_convert", "reference_cover"}:
             name = Path(str(request.get("reference_path", ""))).name
             return f"参考音色翻唱 · {name}" if name else "参考音色翻唱"
@@ -397,7 +400,7 @@ class JobStore:
             active = [job for job in self.jobs.values() if job.get('status') not in TERMINAL]
             if any(job.get('kind') == 'rvc_storage_move' for job in active) or (kind == 'rvc_storage_move' and active):
                 raise ValueError('目录迁移需要独占任务队列，请等待当前任务结束')
-        if kind not in CORE_KINDS | TRANSCRIBE_KINDS | VOICE_KINDS | WORKFLOW_KINDS | ASSISTANT_KINDS | RVC_KINDS | TRAINING_KINDS | MULACOVER_KINDS | MIDI_KINDS:
+        if kind not in CORE_KINDS | TRANSCRIBE_KINDS | VOICE_KINDS | STEM_KINDS | WORKFLOW_KINDS | ASSISTANT_KINDS | RVC_KINDS | TRAINING_KINDS | MULACOVER_KINDS | MIDI_KINDS:
             raise ValueError(f"不支持的任务类型：{kind}")
         if not isinstance(request, dict):
             raise ValueError("request 必须是对象")
@@ -411,6 +414,14 @@ class JobStore:
         capabilities = ready.get("capabilities", {})
         if kind == "rvc_train" and not capabilities.get("rvc_training"):
             raise ValueError("RVC 训练组件或底模尚未安装完整")
+        if kind in STEM_KINDS:
+            from .voice_worker import _audio_path
+            if not capabilities.get("stem_export"):
+                raise ValueError("分轨需要 Demucs、VOICE_MODEL_MANIFEST.json 和 FFmpeg，请检查模型目录与运行环境")
+            source_audio = _audio_path(ROOT, request.get("source_path"))
+            if source_audio.suffix.lower() not in {".wav", ".flac", ".mp3", ".m4a", ".ogg", ".aac"}:
+                raise ValueError("请选择可读取的歌曲音频进行分轨")
+            request = {key: request[key] for key in ("source_path", "project_id", "_local_references") if key in request}
         if kind == "rvc_separate" and not capabilities.get("vocal_separation"):
             raise ValueError("人声分离组件或模型尚未安装完整")
         if kind in RVC_KINDS:
@@ -1324,7 +1335,7 @@ class JobStore:
                     python, module = CORE_PYTHON, "app.yue2_app.workflow_worker"
                 elif kind in TRANSCRIBE_KINDS:
                     python, module = TRANSCRIBE_PYTHON, "app.yue2_app.transcribe_worker"
-                elif kind in VOICE_KINDS:
+                elif kind in VOICE_KINDS | STEM_KINDS:
                     python, module = VOICE_PYTHON, "app.yue2_app.voice_worker"
                 elif kind in RVC_KINDS:
                     python, module = CORE_PYTHON, "app.yue2_app.rvc_worker"
