@@ -716,7 +716,8 @@ document.addEventListener('click', async event => {
   if (!button || button.disabled) return;
   const panel = button.closest('.panel')?.id;
   const target = panel === 'midi' ? $('#midi-gen-result') : panel && $(`#${panel}-result`);
-  if (!target || !confirm('将用 Demucs 单独导出伴奏和人声，保留原曲。分离可能残留人声，或损失乐器与混响。继续吗？')) return;
+  if (!target || !await uiConfirm('将用 Demucs 单独导出伴奏和人声，保留原曲。分离可能残留人声，或损失乐器与混响。继续吗？')) return;
+  if (!button.isConnected || button.disabled) return;
   const source_path = {$job_file: {job_id: button.dataset.separateJob, relative: button.dataset.audioPath}};
   try {
     await submit('separate_stems', {source_path}, target, button);
@@ -1119,7 +1120,8 @@ $('#transcribe-button').onclick = async () => {
 $('#generate-cover').onclick = async () => {
   if ($('#generate-cover').disabled) return;
   const request = {style: $('#cover-style').value, lyrics: $('#cover-lyrics').value, abc: $('#cover-abc').value, cot: 'melody', cfg_scale: 1, backend: 'torch-eager', candidates: 1};
-  if (!request.lyrics.trim() && $('#cover').dataset.instrumental !== 'true') return alert('请先填写并核对歌词');
+  if ($('#cover').dataset.instrumental === 'true') request.instrumental = true;
+  if (!request.lyrics.trim() && !request.instrumental) return alert('请先填写并核对歌词');
   if (!request.abc.trim()) return alert('请先转谱或导入有效的旋律 ABC');
   try { request.seed = coverSeedValue(); } catch (error) { return alert(error.message); }
   try { await submit('generate', request, $('#cover-result'), $('#generate-cover')); }

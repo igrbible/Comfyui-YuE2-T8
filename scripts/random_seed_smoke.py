@@ -52,8 +52,13 @@ def assert_cover_random_seeds(browser, url, output):
         return submitted[-1]['request']['seed']
     checkbox.check()
     expect(seed).to_be_disabled()
+    page.locator('#cover-lyrics').fill('')
+    page.locator('#cover').evaluate("panel => panel.dataset.instrumental = 'true'")
     first = submit_melody()
+    assert submitted[-1]['request']['instrumental'] is True
+    page.locator('#cover-lyrics').fill('[Verse]\nMorning light')
     second = submit_melody()
+    assert not submitted[-1]['request'].get('instrumental')
     assert first > 0 and second > 0 and first != second
     assert page.locator('#cover-seed-used').get_attribute('data-seed') == str(second)
     page.wait_for_timeout(900)
