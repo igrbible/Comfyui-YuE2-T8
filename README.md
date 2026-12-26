@@ -39,6 +39,13 @@ Get-FileHash .\Yue2-T8-Onekey-v1.5.4-Windows-NVIDIA.rar -Algorithm SHA256
 
 ## 中文说明
 
+### 1.7.1 · ComfyUI 音频兼容性
+
+更新后请**完全退出并重启 ComfyUI**。如果通过整合包单独复制了节点，请先更新 `custom_nodes` 中实际加载的 YuE2 节点。确认 `prestartup_script.py` 与 `nodes.py` 在同一目录。
+
+- 在内置 GLSL 节点加载前预载 CFFI，避免部分环境中翻唱、转谱或音频回读时出现 `ffi_prep_closure` 错误。
+- 空音频、非有限采样和无效输入采样率会在读写阶段提示。无需重新下载模型或额外安装音频补丁。
+
 ### 1.7.0 · 选择 3B 或 4.6B v2
 
 1. 原工作流继续用 **YuE2-3B**。体验新底模可打开 [07 · 4.6B v2 歌曲生成](workflows/07_4.6B_v2歌曲生成.json)，也可在 **YuE2 模型服务** 的最后一项 `yue2_model` 选择 `YuE2-RS-FTW-4.6B_v2`。同一条生成链使用同一个模型服务输出。
@@ -451,6 +458,13 @@ GitHub 的 `*-code.zip` 是自动更新用代码包，不含模型和 Python；�
 | YuE2 卸载/取消 | 查询或取消当前隔离 worker |
 
 ## English
+
+### 1.7.1 · Audio compatibility in ComfyUI
+
+**Restart ComfyUI completely after updating.** If you installed a separate copy from a portable bundle, update the YuE2 node that ComfyUI actually loads. Keep `prestartup_script.py` beside `nodes.py`.
+
+- YuE2 now loads CFFI before the built-in GLSL nodes to prevent `ffi_prep_closure` errors in affected environments during covers, transcription and audio readback.
+- The audio path checks for empty audio, non-finite samples and invalid input sample rates. Existing weights still work. No additional audio patch is required.
 
 ### 1.7.0 · Choose a YuE2 backbone
 
