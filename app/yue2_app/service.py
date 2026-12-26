@@ -49,6 +49,7 @@ TERMINAL = {"complete", "failed", "cancelled", "paused"}
 CORE_KINDS = {"generate", "plan", "render_plan", "semantic", "synthesize", "decode", "doctor"}
 TRANSCRIBE_KINDS = {"transcribe"}
 VOICE_KINDS = {"voice_convert"}
+STEM_KINDS = {"separate_stems"}
 RVC_KINDS = {"rvc_import", "rvc_separate", "rvc_train", "rvc_model_import", "rvc_model_export", "rvc_storage_move"}
 TRAINING_KINDS = {"yue2_training_assets", "yue2_prepare", "yue2_train", "yue2_preview", "workbench_migrate"}
 MULACOVER_KINDS = {"mulacover_remix"}
@@ -196,7 +197,11 @@ def terminate_process_tree(pid: int) -> None:
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     else:
         try:
-            os.kill(pid, signal.SIGTERM)
+            # Scheduler children own their sessions, including cover and training subprocesses.
+            if os.getpgid(pid) == pid:
+                os.killpg(pid, signal.SIGTERM)
+            else:
+                os.kill(pid, signal.SIGTERM)
         except ProcessLookupError:
             pass
 
@@ -268,6 +273,8 @@ class JobStore:
             return f"转谱 {name}" if name else "从音频提取旋律与乐谱"
         if kind == 'midi_extract':
             return f'提取 MIDI · {request.get("title") or Path(str(request.get("source_path", ""))).name}'[:200]
+        if kind in STEM_KINDS:
+            return "分离伴奏与人声 · " + Path(str(request.get("source_path", ""))).name
         if kind in {"voice_convert", "reference_cover"}:
             name = Path(str(request.get("reference_path", ""))).name
             return f"参考音色翻唱 · {name}" if name else "参考音色翻唱"
@@ -394,7 +401,7 @@ class JobStore:
             active = [job for job in self.jobs.values() if job.get('status') not in TERMINAL]
             if any(job.get('kind') == 'rvc_storage_move' for job in active) or (kind == 'rvc_storage_move' and active):
                 raise ValueError('目录迁移需要独占任务队列，请等待当前任务结束')
-        if kind not in CORE_KINDS | TRANSCRIBE_KINDS | VOICE_KINDS | WORKFLOW_KINDS | ASSISTANT_KINDS | RVC_KINDS | TRAINING_KINDS | MULACOVER_KINDS | MIDI_KINDS:
+        if kind not in CORE_KINDS | TRANSCRIBE_KINDS | VOICE_KINDS | STEM_KINDS | WORKFLOW_KINDS | ASSISTANT_KINDS | RVC_KINDS | TRAINING_KINDS | MULACOVER_KINDS | MIDI_KINDS:
             raise ValueError(f"不支持的任务类型：{kind}")
         if not isinstance(request, dict):
             raise ValueError("request 必须是对象")
@@ -403,9 +410,19 @@ class JobStore:
         request = self._resolve_local_references(request, local_references)
         if local_references:
             request["_local_references"] = local_references
-        capabilities = runtime_ready().get("capabilities", {})
+        from . import yue2_models
+        ready = runtime_ready()
+        capabilities = ready.get("capabilities", {})
         if kind == "rvc_train" and not capabilities.get("rvc_training"):
             raise ValueError("RVC 训练组件或底模尚未安装完整")
+        if kind in STEM_KINDS:
+            from .voice_worker import _audio_path
+            if not capabilities.get("stem_export"):
+                raise ValueError("分轨需要 Demucs、VOICE_MODEL_MANIFEST.json 和 FFmpeg，请检查模型目录与运行环境")
+            source_audio = _audio_path(ROOT, request.get("source_path"))
+            if source_audio.suffix.lower() not in {".wav", ".flac", ".mp3", ".m4a", ".ogg", ".aac"}:
+                raise ValueError("请选择可读取的歌曲音频进行分轨")
+            request = {key: request[key] for key in ("source_path", "project_id", "_local_references") if key in request}
         if kind == "rvc_separate" and not capabilities.get("vocal_separation"):
             raise ValueError("人声分离组件或模型尚未安装完整")
         if kind in RVC_KINDS:
@@ -424,6 +441,13 @@ class JobStore:
                     raise ValueError("此训练已部分清理，请完成清理后创建新训练")
                 if run["training_kind"] != "yue2_style":
                     raise ValueError("训练记录类型无效")
+                training_base = yue2_models.selected(run["config"])
+                yue2_models.require_available(ready, training_base)
+                if kind == "yue2_preview" and isinstance(request.get("generate"), dict):
+                    preview = request["generate"]
+                    preview.setdefault("yue2_model", training_base)
+                    if yue2_models.selected(preview) != training_base:
+                        raise ValueError("试听底模必须与训练记录一致")
             if kind == "yue2_train":
                 from .yue2_trainer import training_config
                 training_config(run.get("config"))
@@ -458,6 +482,12 @@ class JobStore:
                     if Path(request['source'].get(key, '')).resolve() != expected.resolve():
                         raise ValueError('MIDI 任务必须使用该快照的固定输入')
             result_panel = 'midi' if request.get('midi_snapshot_id') else 'remix'
+        if kind in GENERATION_KINDS | WORKFLOW_KINDS | PREVIEW_KINDS | {"doctor"}:
+            params = request.get("generate") if kind in WORKFLOW_KINDS | PREVIEW_KINDS else request
+            if isinstance(params, dict):
+                model_name = yue2_models.selected(params)
+                if kind != "doctor" or "yue2_model" in params:
+                    yue2_models.require_available(ready, model_name)
         if kind in GENERATION_KINDS | WORKFLOW_KINDS | PREVIEW_KINDS and not capabilities.get("generation"):
             raise ValueError("歌曲生成组件不完整：缺少 YuE2 推理源码或核心模型，请重新解压完整整合包")
         if kind in TRANSCRIBE_KINDS and not capabilities.get("transcription"):
@@ -553,6 +583,7 @@ class JobStore:
                 raise ValueError("模型加载方式必须是 auto、gpu 或 cpu-offload")
             if generation.get("style_model_asset_id"):
                 model_asset = AssetLibrary(ROOT).get_asset(str(generation["style_model_asset_id"]))
+                yue2_models.check_adapter(yue2_models.selected(generation), model_asset.get("metadata", {}))
                 if model_asset.get("kind") != "model" or model_asset.get("metadata", {}).get("model_type") != "yue2_ar_lora":
                     raise ValueError("所选歌曲风格模型无效")
                 if generation.get("cot", "full") not in model_asset.get("metadata", {}).get("supported_cot", ["off"]):
@@ -598,6 +629,13 @@ class JobStore:
                       "created_at": now, "updated_at": now, "job_dir": str(directory),
                       "source": source, "summary": self._summary(kind, request), "result_panel": result_panel,
                       "project_id": str(request.get("project_id") or nested_project_id or "")}
+            if kind in GENERATION_KINDS | WORKFLOW_KINDS | PREVIEW_KINDS:
+                status["yue2_model"] = model_name
+            elif kind in {"yue2_prepare", "yue2_train"}:
+                status["yue2_model"] = training_base
+            if "yue2_model" in status:
+                status["yue2_sha256"] = yue2_models.pin(status["yue2_model"])["sha256"]
+                status["vae_sha256"] = yue2_models.pin(yue2_models.VAE)["sha256"]
             atomic_json(directory / "job.json", job)
             atomic_json(directory / "status.json", status)
             with self.lock:
@@ -904,6 +942,7 @@ class JobStore:
                 path, kind=kind, title=(status.get("summary") or kind) + ("" if index == 0 else f" · {role}"),
                 provenance={"job_id": job_id, "job_kind": job.get("kind"), "result_key": role},
                 metadata={"source_job_id": job_id, "track_group_id": f"job:{job_id}",
+                          **{k: status[k] for k in ("yue2_model", "yue2_sha256", "vae_sha256") if k in status},
                           "result_panel": status.get("result_panel"),
                           "midi_document_id": request.get('midi_document_id', ''),
                           "document_version": request.get('midi_document_version'),
@@ -1305,7 +1344,7 @@ class JobStore:
                     python, module = CORE_PYTHON, "app.yue2_app.workflow_worker"
                 elif kind in TRANSCRIBE_KINDS:
                     python, module = TRANSCRIBE_PYTHON, "app.yue2_app.transcribe_worker"
-                elif kind in VOICE_KINDS:
+                elif kind in VOICE_KINDS | STEM_KINDS:
                     python, module = VOICE_PYTHON, "app.yue2_app.voice_worker"
                 elif kind in RVC_KINDS:
                     python, module = CORE_PYTHON, "app.yue2_app.rvc_worker"
@@ -1318,7 +1357,8 @@ class JobStore:
                 else:
                     python, module = CORE_PYTHON, "app.yue2_app.core_worker"
                 if not python.is_file():
-                    raise RuntimeError(f"运行时未安装：{python}。请先运行 install_runtime.bat")
+                    hint = "请先运行 install_runtime.bat" if os.name == "nt" else "请检查 runtime/bin/python 虚拟环境"
+                    raise RuntimeError(f"运行时未安装：{python}。{hint}")
                 command = [str(python), "-X", "utf8", "-m", module, "--root", str(ROOT), "--job-dir", str(directory)]
                 environment = os.environ.copy()
                 environment.update({
@@ -1341,7 +1381,7 @@ class JobStore:
                            log=str(log_path), command=command)
                 process = subprocess.Popen(command, cwd=ROOT, env=environment, stdout=log, stderr=subprocess.STDOUT,
                                            stdin=subprocess.PIPE if kind in ASSISTANT_KINDS else subprocess.DEVNULL,
-                                           creationflags=flags)
+                                           creationflags=flags, start_new_session=os.name == "posix")
                 with self.lock:
                     self.current_id, self.current_process = job_id, process
                 self._mark(job_id, worker_pid=process.pid)

@@ -144,6 +144,7 @@ class VaeDecoderRequests(unittest.TestCase):
         pipeline = Mock()
         with patch.dict(vae_decoders.DECODERS["rs_x3_v1"]["files"][V1], entry), \
              patch.dict(sys.modules, {"yue2": types.SimpleNamespace(YuE2Pipeline=pipeline)}), \
+             patch.object(core_worker, "generation_provenance"), \
              patch.object(core_worker, "model_paths", return_value={"model": "model", "vae": "vae"}):
             for value, expected in ((None, None), ("standard", None), ("rs_x3_v1", entry["sha256"])):
                 with self.subTest(value=value):
@@ -218,6 +219,7 @@ class VaeDecoderPipeline(unittest.TestCase):
         pipe.backend, pipe.quantization, pipe.cpu_offload_enabled, pipe.memory_budget_gib = "torch-eager", "none", False, 24.0
         pipe.offload_ar, pipe.runtime_sha256, pipe.nar_attention, pipe.nar_query_chunk_size = True, "x", "sdpa", 256
         pipe.vae_dir, pipe.device = self.root, torch.device("cpu")
+        pipe.backbone_name, pipe.staged = "YuE2-RS-FTW-4.6B_v2", True
         request = types.SimpleNamespace(guidance=1.0, cot="full")
         standard = pipe.effective_config(request)
         self.assertNotIn("vae_decoder", standard)
@@ -229,6 +231,7 @@ class VaeDecoderPipeline(unittest.TestCase):
                           "vae_halo_frames", "decoder_release"}})
         self.assertEqual((selected["vae_halo_frames"], selected["decoder_release"]), (60, "rs_x3_v1"))
         self.assertNotIn("path", selected["vae_decoder"])
+        self.assertEqual((selected["yue2_model"], selected["model_loading"]), ("YuE2-RS-FTW-4.6B_v2", "staged"))
 
 
 class VaeDecoderNodes(unittest.TestCase):

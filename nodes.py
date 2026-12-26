@@ -10,6 +10,7 @@ from . import client
 
 CATEGORY = "YuE2 音乐"
 NONE_CHOICE = "不使用"
+BACKBONES = ["YuE2-3B", "YuE2-RS-FTW-4.6B_v2"]
 
 
 def _record_choices(path: str, key: str, *, empty: str, predicate=None) -> list[str]:
@@ -26,6 +27,14 @@ def _record_choices(path: str, key: str, *, empty: str, predicate=None) -> list[
         if not re.fullmatch(r"[a-f0-9]{32}", ident):
             continue
         title = str(item.get("title") or item.get("name") or ident)[:100]
+        meta = item.get("metadata") or item.get("config") or {}
+        if meta.get("yue2_model") == BACKBONES[1]:
+            # Keep pre-v2 combo strings unchanged so saved 3B selections still validate.
+            if meta.get("model_type") == "yue2_ar_lora":
+                step = meta.get("selected_validation_step") or meta.get("checkpoint_step") or meta.get("completed_training_steps")
+                if type(step) is int and step > 0:
+                    title = f"第 {step} 步 · {title}"
+            title = "4.6B v2 · " + title
         choices.append(f"{title} [{ident}]")
     return choices or [empty]
 
@@ -64,15 +73,14 @@ VAE_DECODERS = ["standard", "rs_x3_v1", "rs_x3_v2"]
 
 
 def base_request(model: dict) -> dict:
-    request = {"backend": model["backend"], "memory_budget_gib": model["memory_budget_gib"],
-               "offload_ar": model.get("offload_ar", True),
-               "model_loading": model.get("model_loading", "auto"),
-               "nar_attention": model.get("nar_attention", "sdpa"),
-               "nar_query_chunk_size": model.get("nar_query_chunk_size", 256)}
-    # Old workflows and the default keep the pinned YuE2-Vae decoder and send exactly the previous request.
-    if model.get("vae_decoder", "standard") != "standard":
-        request["vae_decoder"] = model["vae_decoder"]
-    return request
+    return {"backend": model["backend"], "memory_budget_gib": model["memory_budget_gib"],
+            "yue2_model": model.get("yue2_model", BACKBONES[0]),
+            "offload_ar": model.get("offload_ar", True),
+            "model_loading": model.get("model_loading", "auto"),
+            "nar_attention": model.get("nar_attention", "sdpa"),
+            "nar_query_chunk_size": model.get("nar_query_chunk_size", 256),
+            # Old workflows and the default keep the pinned YuE2-Vae decoder and send exactly the previous request.
+            **({"vae_decoder": model["vae_decoder"]} if model.get("vae_decoder", "standard") != "standard" else {})}
 
 
 def audio_value(path: str):
@@ -80,8 +88,8 @@ def audio_value(path: str):
     import soundfile as sf
     import torch
     data, rate = sf.read(path, dtype="float32", always_2d=True)
-    if not np.isfinite(data).all():
-        raise ValueError("YuE2 音频包含非有限值")
+    if data.size == 0 or not np.isfinite(data).all():
+        raise ValueError("YuE2 输出音频为空或包含非有限值")
     return {"waveform": torch.from_numpy(data.T.copy()).unsqueeze(0), "sample_rate": int(rate)}
 
 
@@ -95,17 +103,21 @@ def first_audio(status: dict):
 def save_comfy_audio(audio: dict, prefix: str) -> Path:
     import numpy as np
     import soundfile as sf
-    root = client.find_root()
-    uploads = root / "uploads"
-    uploads.mkdir(parents=True, exist_ok=True)
     batch = audio["waveform"]
+    if batch.ndim not in (2, 3):
+        raise ValueError("YuE2 需要 AUDIO 波形，形状为 [批次, 声道, 采样点]")
     if int(batch.shape[0]) != 1:
         raise ValueError("YuE2 一次只接受一条 AUDIO；请先拆分批次")
+    rate = int(audio["sample_rate"])
+    if rate <= 0:
+        raise ValueError("输入 AUDIO 采样率必须大于 0")
     waveform = batch[0].detach().float().cpu().numpy().T
-    if not np.isfinite(waveform).all() or waveform.size == 0:
+    if waveform.size == 0 or not np.isfinite(waveform).all():
         raise ValueError("输入 AUDIO 为空或包含无效采样")
+    uploads = client.find_root() / "uploads"
+    uploads.mkdir(parents=True, exist_ok=True)
     path = uploads / f"{prefix}-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:8]}.wav"
-    sf.write(path, waveform, int(audio["sample_rate"]), subtype="FLOAT")
+    sf.write(path, waveform, rate, subtype="FLOAT")
     return path
 
 
@@ -120,6 +132,8 @@ class YuE2ModelLoader:
             "model_loading": (["auto", "cpu-offload", "gpu"], {"default": "auto"}),
             "nar_attention": (["sdpa", "math", "cudnn"], {"default": "sdpa"}),
             "nar_query_chunk_size": ("INT", {"default": 256, "min": 1, "max": 1024}),
+            "yue2_model": (BACKBONES, {"default": BACKBONES[0],
+                "tooltip": "底模须与歌曲风格 LoRA、计划和中间文件一致。Use a matching LoRA and plan."}),
             "vae_decoder": (VAE_DECODERS, {"default": "standard"}),
         }}
     RETURN_TYPES = ("YUE2_MODEL", "STRING")
@@ -128,9 +142,16 @@ class YuE2ModelLoader:
     CATEGORY = CATEGORY
 
     def load(self, backend, memory_budget_gib, offload_ar, nar_attention="sdpa", nar_query_chunk_size=256, model_loading="auto",
-             vae_decoder="standard"):
+             yue2_model=BACKBONES[0], vae_decoder="standard"):
         health = client.ensure_service()
         ready = health["ready"]
+        if yue2_model not in BACKBONES:
+            raise ValueError(f"不支持的 YuE2 底模 {yue2_model}")
+        selected = ready.get("yue2_models", {}).get(yue2_model)
+        if selected is None and yue2_model != BACKBONES[0]:
+            raise RuntimeError("当前服务不支持 4.6B v2，请更新 YuE2 节点和服务并核对端口")
+        if selected is not None and not selected["ready"]:
+            raise RuntimeError(selected["error"] or f"请检查 {yue2_model} 目录与 VAE")
         missing = [name for name in ("model", "vae") if not ready["models"].get(name)]
         if not ready.get("capabilities", {}).get("generation"):
             details = []
@@ -141,7 +162,7 @@ class YuE2ModelLoader:
             if missing:
                 details.append("模型 " + ", ".join(missing))
             raise RuntimeError("YuE2 生成环境未就绪：缺少 " + "、".join(details))
-        handle = {"backend": backend, "memory_budget_gib": float(memory_budget_gib),
+        handle = {"yue2_model": yue2_model, "backend": backend, "memory_budget_gib": float(memory_budget_gib),
                   "offload_ar": bool(offload_ar), "service": client.SERVICE, "model_loading": model_loading,
                   "nar_attention": nar_attention, "nar_query_chunk_size": int(nar_query_chunk_size)}
         if vae_decoder != "standard":
@@ -151,7 +172,9 @@ class YuE2ModelLoader:
                 raise RuntimeError(f"未找到音频解码器 {vae_decoder}：请下载 YuE2-VAE-RS 解码器到模型库的 YuE2-VAE-RS 文件夹"
                                    "（https://huggingface.co/goldhub/YuE2-RS-Finetunes/tree/main/VAE-RS）")
             handle["vae_decoder"] = vae_decoder
-        return (handle, json.dumps(health, ensure_ascii=False))
+        status = {"yue2_model": yue2_model, "layers": (selected or {}).get("layers", 28),
+                  "path": (selected or {}).get("path"), "model_loading": model_loading, **health}
+        return (handle, json.dumps(status, ensure_ascii=False))
 
 
 class YuE2GenerateSong:
@@ -170,6 +193,8 @@ class YuE2GenerateSong:
             "style_model": (style_model_choices(), {"default": NONE_CHOICE}),
             "style_model_scale": ("FLOAT", {"default": 0.4, "min": 0.0, "max": 2.0, "step": 0.05}),
             "trained_style_model": ("YUE2_STYLE_MODEL",),
+            "max_seconds": ("INT", {"default": 0, "min": 0, "max": 360, "step": 1,
+                                    "tooltip": "歌曲时长上限（秒）。0 沿用模型默认值。短歌可降低缓存占用，到达上限会截断。"}),
         }}
     RETURN_TYPES = ("AUDIO", "YUE2_RESULT", "STRING", "STRING")
     RETURN_NAMES = ("audio", "result", "metadata", "output_directory")
@@ -177,14 +202,21 @@ class YuE2GenerateSong:
     CATEGORY = CATEGORY
 
     def generate(self, model, style, lyrics, cot, seed, cfg_scale, candidates, abc="",
-                 style_model=NONE_CHOICE, style_model_scale=0.4, trained_style_model=None):
+                 style_model=NONE_CHOICE, style_model_scale=0.4, trained_style_model=None, max_seconds=0):
         if cot == "off" and abc.strip():
             raise ValueError("off 模式不能输入 ABC")
         payload = {**base_request(model), "style": style, "lyrics": lyrics, "cot": cot,
                    "seed": int(seed), "cfg_scale": float(cfg_scale), "candidates": int(candidates)}
+        if type(max_seconds) is not int or not 0 <= max_seconds <= 360:
+            raise ValueError("歌曲时长上限必须是 0 到 360 的整数")
+        if max_seconds:
+            tokens = max_seconds * 25
+            payload["semantic_sampling"] = {"min_tokens": min(200, tokens), "max_tokens": tokens}
         model_asset_id = str((trained_style_model or {}).get("asset_id") or "")
         if trained_style_model is not None and not model_asset_id:
             raise ValueError("连接的 YuE2 训练节点只完成了预处理，尚未产生歌曲风格模型")
+        if trained_style_model and trained_style_model.get("yue2_model", BACKBONES[0]) != payload["yue2_model"]:
+            raise ValueError("训练底模与生成底模不一致，请在 YuE2 模型服务节点中选择匹配的底模")
         if not model_asset_id and style_model != NONE_CHOICE:
             model_asset_id = _selected_id(style_model, "歌曲风格模型")
         if model_asset_id:
@@ -259,21 +291,12 @@ class YuE2Transcribe:
     CATEGORY = CATEGORY
 
     def transcribe(self, model, audio, melody_only, render_score):
-        import soundfile as sf
         ready = client.ensure_service()["ready"]
         if not ready.get("capabilities", {}).get("transcription"):
             raise RuntimeError("YuE2 转谱环境未就绪：请安装转谱运行时、模型和 FFmpeg")
         if render_score != "none" and not ready.get("capabilities", {}).get("score_renderer"):
             raise RuntimeError("YuE2 乐谱渲染器未安装；请重新运行安装脚本且不要使用 -SkipRenderer")
-        root = client.find_root()
-        uploads = root / "uploads"
-        uploads.mkdir(parents=True, exist_ok=True)
-        path = uploads / f"comfy-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:8]}.wav"
-        batch = audio["waveform"]
-        if int(batch.shape[0]) != 1:
-            raise ValueError("YuE2 音频转谱一次只接受一条 AUDIO；请先拆分批次")
-        waveform = batch[0].detach().float().cpu().numpy().T
-        sf.write(path, waveform, int(audio["sample_rate"]), subtype="FLOAT")
+        path = save_comfy_audio(audio, "comfy")
         payload = {"source_path": str(path), "melody_only": bool(melody_only), "dtype": "bf16",
                    "preset": "default", "render_score": False if render_score == "none" else render_score}
         status = client.run("transcribe", payload)
@@ -474,7 +497,8 @@ class YuE2TrainStyle:
         trained = client.run("yue2_train", {"run_id": run_id})
         metadata.append(trained)
         asset = trained["result"]["model_asset"]
-        return ({"run_id": run_id, "asset_id": asset["id"], "title": asset.get("title", run_id)},
+        return ({"run_id": run_id, "asset_id": asset["id"], "title": asset.get("title", run_id),
+                 "yue2_model": run.get("config", {}).get("yue2_model", BACKBONES[0])},
                 json.dumps(metadata, ensure_ascii=False))
 
 

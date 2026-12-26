@@ -8,6 +8,7 @@ import subprocess
 import time
 from pathlib import Path
 
+from .config import runtime_python
 from .io import atomic_json, within
 from .worker_common import JobContext, configure_environment
 
@@ -20,7 +21,7 @@ def run_stage(root: Path, ctx: JobContext, name: str, kind: str, request: dict) 
     atomic_json(directory / "status.json", {"id": job_id, "kind": kind, "status": "queued",
                                            "stage": "starting", "created_at": time.time()})
     module = "voice_worker" if kind == "voice_convert" else "core_worker"
-    command = [str(root / "runtime" / "python.exe"), "-X", "utf8", "-m",
+    command = [str(runtime_python(root)), "-X", "utf8", "-m",
                "app.yue2_app." + module, "--root", str(root), "--job-dir", str(directory)]
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     log = (directory / 'worker.log').open('ab', buffering=0)

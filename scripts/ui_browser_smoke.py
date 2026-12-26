@@ -1064,6 +1064,26 @@ def run_browser(url: str, output: Path) -> dict:
 
         page.locator('.studio-sidebar [data-tab="create"]').click()
         page.locator("#create-result audio").wait_for(state="visible")
+        # Use detached players to exercise per-candidate selection without running Demucs.
+        stems = page.evaluate("""() => {
+          const template=document.createElement('template');
+          const target=template.content;
+          const job={id:'stem-smoke',kind:'generate',status:'complete',result:{candidates:[
+            {audio:'/jobs/stem-smoke/artifacts/one.flac',truncated:{abc:false,semantic:false},
+             stages:{model_loading:'staged',plan:1,ar:2,nar:3,vae:4}},
+            {audio:'/jobs/stem-smoke/artifacts/two.flac',truncated:{abc:false,semantic:true}}]}};
+          renderJob(job,template);
+          const badges=Array.from(target.querySelectorAll('.badge'),b=>b.textContent);
+          if (badges.join(',')!=='未触发截断,已截断' || !target.textContent.includes('分阶段载入 GPU')
+              || !target.textContent.includes('音乐结构 AR 2.0 秒')) throw Error('Candidate timing or truncation mismatch');
+          const paths=Array.from(target.querySelectorAll('[data-separate-job]'),b=>b.dataset.audioPath);
+          const audio='/jobs/stem-smoke/artifacts/accompaniment.wav';
+          renderJob({...job,kind:'separate_stems',result:{audio,backend:'demucs',accompaniment:audio,
+            separated_vocal:'/jobs/stem-smoke/artifacts/separated_vocal.wav'}},template);
+          return [paths,target.querySelectorAll('audio').length,target.querySelectorAll('a[download]').length,
+                  target.querySelectorAll('[data-separate-job]').length,target.querySelector('.audio-download').download];
+        }""")
+        assert stems == [["artifacts/one.flac", "artifacts/two.flac"], 2, 2, 0, "YuE2-stem-smoke-accompaniment.wav"], stems
         assert_named_controls(page)
         assert "KeyError" not in page.evaluate("failureMarkup({message: `KeyError: 'source_path'`})")
         partial_text = page.evaluate("""() => {
