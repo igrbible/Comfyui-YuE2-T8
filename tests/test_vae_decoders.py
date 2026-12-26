@@ -296,6 +296,52 @@ class VaeDecoderPipeline(unittest.TestCase):
         self.assertEqual((selected["yue2_model"], selected["model_loading"]), ("YuE2-RS-FTW-4.6B_v2", "staged"))
 
 
+class VaeDecoderTiles(unittest.TestCase):
+    def test_small_budgets_take_the_smallest_tile_and_standard_is_unchanged(self):
+        # (budget, card, loading) -> (standard tile, x3 tile); the standard column is the choice made before x3 existed.
+        for budget, card, loading, standard, x3 in (
+                (4, 24, "auto", 128, 128), (12, 24, "auto", 128, 128), (23.5, 8, "auto", 128, 128),
+                (23.5, 24, "cpu-offload", 128, 128), (4, 24, "gpu", 512, 128), (12, 24, "gpu", 512, 128),
+                (23.5, 12, "gpu", 512, 128), (12.5, 24, "auto", 512, 512), (16, 24, "gpu", 512, 512),
+                (23.5, 24, "auto", 1024, 1024), (23.5, 24, "gpu", 1024, 1024)):
+            request = {"memory_budget_gib": budget, "model_loading": loading}
+            for decoder, expected in ((None, standard), ("standard", standard), ("rs_x3_v1", x3), ("rs_x3_v2", x3)):
+                with self.subTest(budget=budget, card=card, loading=loading, decoder=decoder):
+                    self.assertEqual(core_worker.vae_core_frames_for({**request, "vae_decoder": decoder}, card), expected)
+                    self.assertEqual(core_worker.vae_core_frames_for(
+                        {**request, "vae_decoder": decoder, "vae_core_frames": 256}, card), 256)
+            self.assertEqual(core_worker.vae_core_frames_for(request, card), standard)
+
+    def test_small_tile_with_the_x3_halo_decodes_at_most_248_frames_and_crops_exactly(self):
+        import torch
+        load_pipeline_module()
+        from yue2_vae_rs import yue2_vae_rs
+        spans = []
+
+        class Decoder(yue2_vae_rs.YuE2VAERSDecoder):
+            """The vendored tiling over a stand-in network: every output sample carries its latent frame's number."""
+            def __init__(self):
+                torch.nn.Module.__init__(self)
+
+            def _latent(self, latent):
+                return latent
+
+            def required_halo(self, core_frames=None):
+                return vae_decoders.HALO_FRAMES
+
+            def decode(self, latent):
+                spans.append(latent.shape[-1])
+                return latent[:, :1].repeat_interleave(1920, -1).expand(-1, 2, -1)
+
+        core = core_worker.vae_core_frames_for({"memory_budget_gib": 4, "vae_decoder": "rs_x3_v1"}, 24)
+        frames = torch.arange(1000, dtype=torch.float32).expand(1, 64, -1)
+        audio = Decoder().decode_tiled(frames, core_frames=core, halo_frames=vae_decoders.HALO_FRAMES)
+        self.assertEqual((core, len(spans), max(spans)), (128, 8, 248))
+        self.assertTrue(torch.equal(audio, frames[:, :1].repeat_interleave(1920, -1).expand(-1, 2, -1)))
+        with self.assertRaisesRegex(ValueError, "at least 60"):
+            Decoder().decode_tiled(frames, core_frames=core, halo_frames=16)
+
+
 class VaeDecoderNodes(unittest.TestCase):
     def test_loader_offers_decoders_and_default_requests_are_unchanged(self):
         for relative in ("nodes.py", "comfyui_nodes/nodes.py"):

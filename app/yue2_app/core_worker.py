@@ -23,7 +23,7 @@ from .artifacts import (
 from . import yue2_models
 from .config import model_paths, upstream_path
 from .io import atomic_json, within
-from .vae_decoders import resolve as resolve_vae_decoder
+from .vae_decoders import STANDARD, resolve as resolve_vae_decoder
 from .worker_common import JobContext, configure_environment
 
 
@@ -54,6 +54,9 @@ def vae_core_frames_for(request: dict, physical_memory_gib: float | None = None)
         except Exception:
             physical_memory_gib = budget
     effective_memory_gib = min(float(physical_memory_gib), budget)
+    if effective_memory_gib <= 12 and request.get("vae_decoder") not in (None, STANDARD):
+        # VAE-RS x3 reads 60 frames on each side of a tile, so a 128 core already decodes 248 frames.
+        return 128
     if request.get("model_loading", "auto") == "cpu-offload" or (request.get("model_loading", "auto") == "auto" and effective_memory_gib <= 12):
         return 128
     return 1024 if effective_memory_gib >= 20 else 512
