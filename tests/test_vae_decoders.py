@@ -88,6 +88,53 @@ class VaeDecoderFiles(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "safetensors"):
             vae_decoders.resolve(self.root, "rs_x3_v1")
 
+    def test_malformed_headers_are_refused_with_a_reason(self):
+        tensors = {name: {"dtype": dtype, "shape": [size], "data_offsets": [0, 0]}
+                   for name, (dtype, size) in decoder_tensors().items()}
+        first = next(iter(tensors))
+        cases = [("list header", [], "不是可读取的"), ("text header", "x", "不是可读取的"), ("null header", None, "不是可读取的"),
+                 ("deep header", b"[" * 200000, "不是可读取的")]
+        cases += [(f"metadata {value!r}", {**tensors, "__metadata__": value}, "__metadata__ 不是对象")
+                  for value in ("161953", ["step"], [], 7, False)]
+        cases += [(f"tensor entry {value!r}", {**tensors, first: value}, first) for value in ("F32", ["F32"], None, 7)]
+        cases += [("metadata null", {**tensors, "__metadata__": None}, "训练步数 未知"),
+                  ("dtype list", {**tensors, first: {"dtype": ["F32"]}}, "float32")]
+        self.directory.mkdir(parents=True)
+        for label, header, reason in cases:
+            with self.subTest(label=label):
+                raw = header if isinstance(header, bytes) else json.dumps(header).encode()
+                (self.directory / V1).write_bytes(struct.pack("<Q", len(raw)) + raw)
+                for verify in (False, True):
+                    with self.assertRaisesRegex(ValueError, reason) as caught:
+                        vae_decoders.resolve(self.root, "rs_x3_v1", verify=verify)
+                    self.assertIn(vae_decoders.download_url(V1), str(caught.exception))
+                self.assertFalse(vae_decoders.readiness(self.root)["rs_x3_v1"])
+
+    def test_readiness_and_queueing_choose_the_same_file(self):
+        good = safetensors_file(self.root / "good", decoder_tensors(), {"step": "161953"})
+        self.pin(V1, good); self.pin(V1_FULL, good)
+        self.directory.mkdir(parents=True)
+        # (decoder-only file, -full file) -> the file that is used, or None for a refusal.
+        for preferred, full, chosen in ((good[:-1], good, None), (b"", good, None), ("folder", good, None),
+                                        (good, good[:-1], V1), (good, good, V1), (None, good, V1_FULL),
+                                        (None, good[:-1], None), (None, None, None)):
+            with self.subTest(preferred=preferred and len(preferred), full=full and len(full)):
+                for filename, data in ((V1, preferred), (V1_FULL, full)):
+                    path = self.directory / filename
+                    path.rmdir() if path.is_dir() else path.unlink(missing_ok=True)
+                    if data == "folder":
+                        path.mkdir()
+                    elif data is not None:
+                        path.write_bytes(data)
+                self.assertEqual(vae_decoders.readiness(self.root)["rs_x3_v1"], chosen is not None)
+                for verify in (False, True):
+                    if chosen is None:
+                        with self.assertRaises((ValueError, FileNotFoundError)):
+                            vae_decoders.resolve(self.root, "rs_x3_v1", verify=verify)
+                    else:
+                        self.assertEqual(vae_decoders.resolve(self.root, "rs_x3_v1", verify=verify)["file"],
+                                         f"{vae_decoders.DIRECTORY}/{chosen}")
+
     def test_release_resolves_and_a_changed_byte_is_refused(self):
         data = safetensors_file(self.directory / V1, decoder_tensors(), {"step": "161953"})
         entry = self.pin(V1, data)
@@ -137,6 +184,21 @@ class VaeDecoderRequests(unittest.TestCase):
                     self.store.create(kind, {"memory_budget_gib": 8, "vae_decoder": value})
         self.assertFalse(self.store.jobs)
         self.assertTrue(self.store.pending.empty())
+
+    def test_truncated_decoder_only_file_beside_a_good_full_file_is_neither_ready_nor_queued(self):
+        directory = self.root / "models" / vae_decoders.DIRECTORY
+        data = safetensors_file(directory / V1_FULL, decoder_tensors(), {"step": "161953"})
+        entry = {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+        files = vae_decoders.DECODERS["rs_x3_v1"]["files"]
+        with patch.dict(files[V1], entry), patch.dict(files[V1_FULL], entry):
+            (directory / V1).write_bytes(data[:-1])
+            self.assertFalse(vae_decoders.readiness(self.root)["rs_x3_v1"])
+            with self.assertRaisesRegex(ValueError, V1):
+                self.store.create("generate", {"memory_budget_gib": 8, "vae_decoder": "rs_x3_v1"})
+            self.assertFalse(self.store.jobs)
+            (directory / V1).unlink()
+            self.assertTrue(vae_decoders.readiness(self.root)["rs_x3_v1"])
+            self.assertTrue(self.store.create("generate", {"memory_budget_gib": 8, "vae_decoder": "rs_x3_v1"})["id"])
 
     def test_selected_decoder_survives_queue_and_reaches_the_pipeline(self):
         data = safetensors_file(self.root / "models" / vae_decoders.DIRECTORY / V1, decoder_tensors(), {"step": "161953"})

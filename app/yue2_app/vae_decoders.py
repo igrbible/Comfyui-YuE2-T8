@@ -54,22 +54,13 @@ def directory(root: Path) -> Path:
 
 
 def readiness(root: Path) -> dict[str, bool]:
-    """Cheap presence check for the UI: a regular file of the released size. Jobs verify SHA-256."""
-    try:
-        base = directory(root)
-    except (OSError, ValueError):
-        return {name: False for name in DECODERS}
+    """What a request would be told, for the UI: the same file choice and size check as resolve(verify=False)."""
     ready = {}
-    for name, spec in DECODERS.items():
-        ready[name] = False
-        for filename, entry in spec["files"].items():
-            path = base / filename
-            try:
-                if path.is_file() and not path.is_symlink() and path.stat().st_size == entry["size"]:
-                    ready[name] = True
-                    break
-            except OSError:
-                pass
+    for name in DECODERS:
+        try:
+            ready[name] = resolve(root, name, verify=False) is not None
+        except (OSError, ValueError):
+            ready[name] = False
     return ready
 
 
@@ -81,10 +72,18 @@ def _diagnose(path: Path, name: str) -> str:
             if not 0 < length <= 64 * 2**20:
                 raise ValueError
             header = json.loads(stream.read(length))
-        metadata = header.pop("__metadata__", None) or {}
-        tensors = {key: value for key, value in header.items() if key.split(".")[0] in _DECODER_PARTS}
-    except (OSError, ValueError, struct.error, AttributeError, UnicodeDecodeError):
+        if not isinstance(header, dict):
+            raise ValueError
+    except (OSError, ValueError, struct.error, RecursionError):
         return "不是可读取的 safetensors 文件（下载不完整或已损坏）"
+    metadata = header.pop("__metadata__", None)
+    metadata = {} if metadata is None else metadata
+    if not isinstance(metadata, dict):
+        return "safetensors 文件头无效：__metadata__ 不是对象（文件已损坏或被改写）"
+    broken = next((key for key, value in header.items() if not isinstance(value, dict)), None)
+    if broken is not None:
+        return f"safetensors 文件头无效：张量 {broken[:80]} 的条目不是对象（文件已损坏或被改写）"
+    tensors = {key: value for key, value in header.items() if key.split(".")[0] in _DECODER_PARTS}
     if not tensors:
         return "文件中没有 YuE2-VAE-RS 解码器张量；原版 YuE2-Vae 请放在 YuE2-Vae 目录"
     dtypes = sorted({str(value.get("dtype")) for value in tensors.values()})
@@ -106,6 +105,7 @@ def resolve(root: Path, value, *, verify: bool = True) -> dict | None:
     """The selected release as a verified file identity, or None for the pinned YuE2-Vae decoder.
 
     The decoder-only file is preferred; the -full file (Standard encoder plus this decoder) is accepted in its place.
+    A bad preferred file is refused, never skipped for the other one. readiness() asks this same function.
     verify=False checks presence and size only, for fast request validation; jobs always verify SHA-256."""
     name = normalize(value)
     if name == STANDARD:
