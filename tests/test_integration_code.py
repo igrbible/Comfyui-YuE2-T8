@@ -653,7 +653,8 @@ class IntegrationCodeTests(unittest.TestCase):
                 path = root / relative
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.touch()
-            ready = runtime_ready(root)
+            with mock.patch("shutil.which", return_value=None):
+                ready = runtime_ready(root)
             self.assertFalse(ready["core_python"])
             self.assertFalse(ready["ffmpeg"])
             self.assertFalse(any(ready["models"].values()))

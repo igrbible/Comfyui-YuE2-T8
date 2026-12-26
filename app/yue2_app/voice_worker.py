@@ -226,7 +226,7 @@ def _run_rvc(root: Path, source: Path, output: Path, request: dict, voice: dict,
 
 
 def _separate_vocals(root: Path, source: Path, ctx: JobContext,
-                     vocals_path: Path, accompaniment_path: Path) -> None:
+                     vocals_path: Path, accompaniment_path: Path, *, device: str = "cuda") -> None:
     import torch
     import yaml
     from demucs.api import Separator
@@ -249,7 +249,7 @@ def _separate_vocals(root: Path, source: Path, ctx: JobContext,
         ctx.update("separating_vocals", progress=min(0.99, offset / length))
 
     separator.update_parameter(
-        device="cuda", shifts=1, overlap=0.25, split=True, segment=None,
+        device=device, shifts=1, overlap=0.25, split=True, segment=None,
         jobs=0, progress=False, callback=progress, callback_arg=None,
     )
     origin, stems = separator.separate_audio_file(source)
@@ -303,7 +303,8 @@ def main(argv=None) -> int:
     job = json.loads((job_dir / "job.json").read_text(encoding="utf-8-sig"))
     raw = job.get("request", {})
     try:
-        if raw.get('backend') == 'compare':
+        stems_only = job.get("kind") == "separate_stems"
+        if not stems_only and raw.get('backend') == 'compare':
             ctx.finish(result=compare_voices(root, ctx, raw))
             return 0
         request = {
@@ -320,7 +321,9 @@ def main(argv=None) -> int:
         source = _audio_path(root, request["source_path"])
         voice = None
         reference = None
-        if request['backend'] == 'rvc':
+        if stems_only:
+            request["backend"] = "demucs"
+        elif request['backend'] == 'rvc':
             from .rvc_library import verify_voice
             from .rvc_pitch import rvc_pitch_shift
             request['semi_tone_shift'] = rvc_pitch_shift(raw)
@@ -356,12 +359,13 @@ def main(argv=None) -> int:
         # (core_worker) is untouched -- it keeps using MIOpen for its GEMMs.
         if getattr(torch.version, "hip", None) is not None:
             torch.backends.cudnn.enabled = False
-        if not torch.cuda.is_available():
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+        if device == "cpu" and not stems_only:
             raise RuntimeError("参考音色运行时未检测到 CUDA/HIP 兼容 GPU")
-        ctx.update("separating_vocals", pid=os.getpid(), gpu=torch.cuda.get_device_name(0))
+        ctx.update("separating_vocals", pid=os.getpid(), gpu=torch.cuda.get_device_name(0) if device == "cuda" else "CPU")
         ctx.memory("voice_start")
         ctx.check_cancelled()
-        output = job_dir / "artifacts" / "reference_cover"
+        output = job_dir / "artifacts" / ("stems" if stems_only else "reference_cover")
         converted = output / "converted"
         output.mkdir(parents=True, exist_ok=True)
         separated_vocal = output / "separated_vocal.wav"
@@ -371,23 +375,36 @@ def main(argv=None) -> int:
         if voice:
             voice_manifest = {'schema': 1, 'components': {'Demucs': voice_manifest['components']['Demucs']}}
         previous = output
-        if raw.get("resume_from"):
+        if not stems_only and raw.get("resume_from"):
             previous = within(root / "outputs" / "jobs", Path(raw["resume_from"])) / "artifacts" / "reference_cover"
         from . import voice_cache
         separation_models, separation_source = voice_cache.identity(voice_manifest, sha256(source))
+        if device == "cpu":
+            separation_source["pipeline"] = separation_source["pipeline"].replace("demucs-cuda-", "demucs-cpu-")
         separation_files = ["separated_vocal.wav", "accompaniment.wav"]
         if restore_voice_stage(previous, output, "separation", separation_files, separation_models, separation_source):
             ctx.update("separating_vocals", resumed_stage="separation")
         elif voice_cache.restore(root, output, separation_models, separation_source, ctx):
             ctx.update("separating_vocals", separation_cache_hit=True)
         else:
-            _separate_vocals(root, source, ctx, separated_vocal, backing_path)
+            _separate_vocals(root, source, ctx, separated_vocal, backing_path, device=device)
             voice_cache.save(root, output, separation_models, separation_source, ctx)
             ctx.update("separating_vocals", separation_cache_hit=False)
         write_artifact_manifest(output, "separation_manifest.json", "yue2-voice-separation-v1",
                                 separation_files, models=separation_models, source=separation_source)
-        ctx.update("separating_vocals", resumable=True)
+        ctx.update("separating_vocals", resumable=not stems_only)
         ctx.memory("separation_saved")
+        if stems_only:
+            ctx.check_cancelled()
+            result = {
+                "backend": "demucs", "audio": str(backing_path), "accompaniment": str(backing_path),
+                "separated_vocal": str(separated_vocal), "artifact_dir": str(output),
+                "manifest": str(output / "separation_manifest.json"),
+                "audio_seconds": sf.info(backing_path).duration,
+            }
+            atomic_json(output / "job_result.json", result)
+            ctx.finish(result=result)
+            return 0
 
         ctx.update("loading_voice_model")
         ctx.check_cancelled()

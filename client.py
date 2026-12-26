@@ -3,11 +3,13 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
 
+LINUX = sys.platform.startswith("linux")
 SERVICE_CONFIGURED = bool(os.environ.get("YUE2_SERVICE"))
 SERVICE = os.environ.get("YUE2_SERVICE", "http://127.0.0.1:8189").rstrip("/")
 __version__ = "1.7.1"
@@ -47,7 +49,7 @@ def validate_health(health: dict) -> dict:
     if health.get("version") != __version__:
         raise RuntimeError(
             f"{SERVICE} 的 YuE2 服务版本为 {health.get('version')!r}，当前节点版本为 {__version__}；"
-            "请先运行 stop_service.bat，再重试"
+            + ("请先停止旧版 YuE2 服务，再重试" if LINUX else "请先运行 stop_service.bat，再重试")
         )
     if not SERVICE_CONFIGURED:
         expected = find_root().resolve()
@@ -73,7 +75,11 @@ def ensure_service(timeout=30):
         return validate_health(health)
 
     root = find_root()
-    python = root / "runtime" / "python.exe"
+    # Keep the venv path intact. Resolving bin/python may select the system interpreter.
+    python = root / "runtime" / ("bin/python" if LINUX else "python.exe")
+    if LINUX and not (python.is_file() and os.access(python, os.X_OK)):
+        raise RuntimeError(f"找不到可执行的 Linux YuE2 运行时 {python}。请在节点目录的 runtime 下准备专用 "
+                           "Python 3.12 虚拟环境和 Linux 依赖，或用 YUE2_SERVICE 连接已启动的同版本服务。")
     if not python.is_file():
         raise RuntimeError(f"YuE2 运行时未安装，请运行 {root / '安装运行环境.bat'}")
     environment = os.environ.copy()
@@ -84,13 +90,15 @@ def ensure_service(timeout=30):
     logs = root / "logs"
     logs.mkdir(parents=True, exist_ok=True)
     with (logs / "service.stdout.log").open("ab") as stdout, (logs / "service.stderr.log").open("ab") as stderr:
-        subprocess.Popen([str(python), "-X", "utf8", "-m", "app.yue2_app.service"], cwd=root,
+        process = subprocess.Popen([str(python), "-X", "utf8", "-m", "app.yue2_app.service"], cwd=root,
                          env=environment, creationflags=flags, stdout=stdout, stderr=stderr)
     started = time.monotonic()
     while time.monotonic() - started < timeout:
         try:
             health = request("/api/health", timeout=2)
         except Exception:
+            if process.poll() is not None:
+                raise RuntimeError(f"YuE2 服务启动后退出，请检查 {logs / 'service.stderr.log'}") from None
             time.sleep(0.4)
             continue
         return validate_health(health)

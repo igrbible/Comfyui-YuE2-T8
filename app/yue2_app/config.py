@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import sys
 import hashlib
 from pathlib import Path
 
@@ -21,7 +23,22 @@ UPLOADS = ROOT / "uploads"
 LOGS = ROOT / "logs"
 CACHE = ROOT / "cache"
 RUNTIME = ROOT / "runtime"
-PYTHON = RUNTIME / "python.exe"
+LINUX = sys.platform.startswith("linux")
+
+
+def runtime_python(root: Path) -> Path:
+    # Do not resolve venv symlinks or implicitly use ComfyUI's interpreter.
+    return root / "runtime" / ("bin/python" if LINUX else "python.exe")
+
+
+def _executable(path: Path) -> bool:
+    try:
+        return path.is_file() and path.stat().st_size > 0 and os.access(path, os.X_OK)
+    except OSError:
+        return False
+
+
+PYTHON = runtime_python(ROOT)
 CORE_PYTHON = TRANSCRIBE_PYTHON = VOICE_PYTHON = PYTHON
 UPSTREAM = ROOT / "vendor"
 
@@ -112,13 +129,20 @@ def runtime_ready(root: Path | None = None) -> dict[str, object]:
         models[name] = (_expected_size(weight, expected_size)
                         and all(_nonempty(path / filename) for filename in required[name] if filename != "model.safetensors"))
     source = upstream_path(base) / "yue2"
-    transcribe_python = _nonempty(runtime / "python.exe")
-    renderer = bool(transcribe_python and _nonempty(
-        runtime / "Lib" / "site-packages" / "playwright" / "__init__.py")
-        and any(_nonempty(path) for path in (runtime / "playwright").glob(
+    python = runtime_python(base)
+    python_ready = _executable(python) if LINUX else _nonempty(python)
+    if LINUX:
+        ffmpeg = _executable(runtime / "ffmpeg" / "ffmpeg") or bool(shutil.which("ffmpeg"))
+        playwright = any(_nonempty(path) for path in runtime.glob("lib/python*/site-packages/playwright/__init__.py"))
+        browser = any(_executable(path) for path in (runtime / "playwright").glob(
+            "chromium_headless_shell-*/chrome-headless-shell-linux*/chrome-headless-shell"))
+    else:
+        ffmpeg = _nonempty(runtime / "ffmpeg" / "ffmpeg.exe")
+        playwright = _nonempty(runtime / "Lib" / "site-packages" / "playwright" / "__init__.py")
+        browser = any(_nonempty(path) for path in (runtime / "playwright").glob(
             "chromium_headless_shell-*/chrome-headless-shell-win64/chrome-headless-shell.exe"))
-        and _render_assets_ready(paths["sheetsage"] / "render_assets"))
-    voice_python = _nonempty(runtime / "python.exe")
+    renderer = bool(python_ready and playwright and browser
+                    and _render_assets_ready(paths["sheetsage"] / "render_assets"))
     voice_files = (
         voice_paths["seed_vc"] / "DiT_seed_v2_uvit_whisper_base_f0_44k_bigvgan_pruned_ft_ema_v2.pth",
         voice_paths["seed_vc"] / "config_dit_mel_seed_uvit_whisper_base_f0_44k.yml",
@@ -136,10 +160,10 @@ def runtime_ready(root: Path | None = None) -> dict[str, object]:
     voice_source = all(_nonempty(base / "vendor" / "seed-vc" / filename)
                        for filename in ("inference.py", "hf_utils.py", "LICENSE"))
     result = {
-        "core_python": _nonempty(runtime / "python.exe"),
-        "transcribe_python": transcribe_python,
-        "voice_python": voice_python,
-        "ffmpeg": _nonempty(runtime / "ffmpeg" / "ffmpeg.exe"),
+        "core_python": python_ready,
+        "transcribe_python": python_ready,
+        "voice_python": python_ready,
+        "ffmpeg": ffmpeg,
         "renderer": renderer,
         "models": models,
         "yue2_models": yue2_models.generation_catalog(base),
@@ -156,7 +180,7 @@ def runtime_ready(root: Path | None = None) -> dict[str, object]:
         "transcription": bool(not configured["error"] and result["transcribe_python"] and result["ffmpeg"]
                               and models["sheetsage"] and models["mert"]),
         "score_renderer": bool(not configured["error"] and result["renderer"]),
-        "voice_conversion": bool(not configured["error"] and voice_python and voice_models and voice_source
+        "voice_conversion": bool(not configured["error"] and python_ready and voice_models and voice_source
                                  and result["ffmpeg"]),
     }
     rvc_assets = models_root / "RVC"
@@ -169,6 +193,9 @@ def runtime_ready(root: Path | None = None) -> dict[str, object]:
         "pretrained_v2/f0G48k.pth", "pretrained_v2/f0D48k.pth")))
     result["capabilities"]["vocal_separation"] = bool(result["core_python"] and result["ffmpeg"] and all(
         _nonempty(voice_paths['demucs'] / file) for file in ('955717e8.safetensors', '955717e8.json', 'htdemucs.yaml')))
+    result["capabilities"]["stem_export"] = bool(
+        not configured["error"] and result["capabilities"]["vocal_separation"]
+        and _nonempty(models_root / "VOICE_MODEL_MANIFEST.json"))
     from .training_resources import manifest as training_manifest
     training_spec = training_manifest()
     training_directory = models_root / "YuE2-training"

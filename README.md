@@ -39,6 +39,18 @@ Get-FileHash .\Yue2-T8-Onekey-v1.5.4-Windows-NVIDIA.rar -Algorithm SHA256
 
 ## 中文说明
 
+### 源码版 · 提取伴奏与人声
+
+在本仓库的歌曲生成或乐谱生成结果中，对需要的版本点 **提取伴奏与人声**。确认后单独运行 Demucs，试听或下载伴奏和人声 WAV。原曲保留在历史中，无需参考声音或换声模型。分轨需要模型库内的 Demucs、`VOICE_MODEL_MANIFEST.json` 与 FFmpeg，无可用 GPU 时分轨可用 CPU 运行。相同音频、模型及处理方式可复用缓存。
+
+“纯器乐”控制生成提示。分轨是可选的后处理，可能残留人声，也可能损失乐器或混响。建议先对照原曲试听。
+
+### 源码版 · Linux 启动（实验性）
+
+在节点根目录准备独立的 Python 3.12 环境 `runtime/bin/python`（可用 `python3.12 -m venv runtime` 创建），并在该环境安装与主机匹配的 Linux 依赖。Windows 锁文件含平台专用 wheel，不能直接用于 Linux。FFmpeg 可放在系统 PATH 中。节点、服务与翻唱子任务共用此解释器，支持 venv 的符号链接。
+
+已有配置好的环境时，可在节点根目录用该环境的 `runtime/bin/python -m app.yue2_app.service` 启动服务，检查 `http://127.0.0.1:8189/api/health` 中的 `ready.core_python` 和 `ready.capabilities.generation`。使用独立同版本服务时可给 ComfyUI 设置 `YUE2_SERVICE`。服务只监听本机回环地址。Linux 整合包、云端 GPU 推理与训练尚未完成验收，进度见 [#5](https://github.com/T8mars/Comfyui-YuE2-T8/issues/5)。
+
 ### 1.7.1 · ComfyUI 音频兼容性
 
 更新后请**完全退出并重启 ComfyUI**。如果通过整合包单独复制了节点，请先更新 `custom_nodes` 中实际加载的 YuE2 节点。确认 `prestartup_script.py` 与 `nodes.py` 在同一目录。
